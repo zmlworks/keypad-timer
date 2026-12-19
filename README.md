@@ -32,11 +32,15 @@ Windows 用の小さなキッチンタイマーです。市販のタイマーと
 - 前の時間が表示されているときに数字を押すと、時・分は続きではなく新しく入力し直します。秒が入っているときは秒はそのまま残ります（`0:05:20` で `1` を押すと `0:01:20`）。
 - 誤操作を防ぐため、**キーボードでは一切操作できません**（マウス／タッチのみ）。タイマーのウィンドウはクリックしても入力フォーカスを奪いません。
 - 右上のピンのボタンで「常に手前に表示」を切り替えられます（起動時はオフ）。ウィンドウは何もないところをドラッグして動かせます。
+- ウィンドウのどこでも右クリックするとメニューが出ます。
+  - `タイトルを変更...` で、左上に表示している「KEYPAD TIMER」を好きな文字（40 文字まで）に変えられます。入力欄は今のタイトルが入った状態で開き、Enter か `OK` で決まり、Esc か `キャンセル` でやめます。空のままでは変えません。
+  - `リピート` にチェックを入れるとリピートモードになります（もう一度選ぶと解除）。リピート中は本体がオレンジ色になり、アラームは鳴りません。カウントダウンが 0 になると、アラームの最大音量の 8 割で「ピピピピ」を 2 回（2 秒）鳴らし、遅れずに同じ時間のカウントダウンをすぐ再開します（0 になった時点から数え直すので、ずれはたまりません）。音が鳴っている間も次のカウントダウンは進んでいます。`スタート / ストップ` や `リセット` で止めると音も止まり、リピートモードのままです。アラームが鳴っているときにリピートを入れると、アラームは止まります。ストップウォッチには影響しません。
+  - タイトルもリピートも、その起動中だけ有効で保存しません。次に起動したときは「KEYPAD TIMER」、リピートなしで始まります。
 
 ## 音
 
 - アラーム音はアプリ内で合成しています（音声ファイルは使っていません）。
-- 30 秒かけて徐々に大きくなり、鳴り始めてから 2 分で自動停止します（設定はありません）。
+- 最大音量の 2 割の大きさから鳴り始め、30 秒かけて徐々に大きくなり、鳴り始めてから 2 分で自動停止します（設定はありません）。
 - ボタン操作音はアラームの最大音量と同じ大きさで鳴ります。PC が消音になっていることに気付けるようにするためです。
 - Windows 本体の音量やミュートは変えません。
 - 設定ファイルは作りません。起動するたびに「常に手前に表示」はオフで始まります。
@@ -65,6 +69,7 @@ A tiny always-on-top countdown timer for Windows, modeled on commercial kitchen 
 - Digits are entered as **minutes**: the last two digits are minutes, anything above is hours (`5` = 5 min, `30` = 30 min, `130` = 1 h 30 min). Values of 60 or more stay as typed while you enter them (`90` shows `0:90:00`) and only roll over when you press `スタート / ストップ` (to `1:30:00`).
 - `1分` / `30秒` / `10秒` add to the displayed time, or to the remaining time while running. Seconds carry into minutes at 60 immediately (`30秒` twice becomes `0:01:00`); minutes still wait for Start to carry into hours. Digit keys start a fresh hours/minutes entry but keep any seconds already set (`0:05:20` then `1` becomes `0:01:20`). When seconds are present, `BS` subtracts 30 if seconds are greater than 30, or clears seconds if they are 30 or less. Once seconds are 0, `BS` deletes the last hours/minutes digit (`130` → `13` → `1` → 0). It does nothing while running or paused.
 - The pin button toggles always-on-top (off at every launch).
+- Right-click anywhere on the window for a menu. `タイトルを変更...` changes the title shown at the top left (up to 40 characters; Enter/OK applies, Esc/Cancel cancels). `リピート` toggles repeat mode: the body turns orange, there is no alarm, and when the countdown reaches 0 it plays "ピピピピ" twice (2 s) at 80 % of the alarm's full level and restarts the same duration from the exact moment it reached 0. Both are kept only while the app is running and are never saved.
 - While setting a time, every non-zero digit is LCD red (for 5 min, `0:05:00` shows only the `5`). When the tens of minutes is set, the ones digit of minutes is also red even if it is 0 (`0:30:00` and `1:30:00`). If only hours are set (`1:00:00`), the minutes zeros stay the usual ink. When seconds are present, the trailing ones digit of seconds is also red (for `0:00:30`, both `3` and `0`). Colons stay the usual ink in every state. Once the countdown is running (or paused), every digit is the usual black.
 - The stopwatch uses LCD blue on the significant digits (for `0:01:23`, `1`, `2` and `3` are blue; the colon stays the usual ink).
 - When the timer reaches 0 the alarm rings and the display counts elapsed seconds up from 0 in blue. While it sounds, the whole display blinks on a 1 s cycle (half a second on, half off) and the current elapsed second is shown on the lit half. The sound stops 2 min after it starts, but the count continues like a stopwatch until `スタート / ストップ` or `リセット` is pressed, which restores the original duration so one more press runs it again.
@@ -74,7 +79,7 @@ A tiny always-on-top countdown timer for Windows, modeled on commercial kitchen 
 - `スタート / ストップ` starts (no auto-start); while running the same button pauses and resumes, and it stops the alarm or overtime count.
 - `リセット` returns to the time that was just measured; press it again for 0.
 - No keyboard operation at all, by design (prevents accidental input). The window never takes keyboard focus.
-- The alarm is synthesized in-app (no sound files). It fades in over 30 s and stops 2 min after it starts ringing. Button clicks play at the alarm's full volume, so a muted PC is noticed right away. There are no settings and no settings file.
+- The alarm is synthesized in-app (no sound files). It starts at 20 % of its full level, fades in over 30 s and stops 2 min after it starts ringing. Button clicks play at the alarm's full volume, so a muted PC is noticed right away. There are no settings and no settings file.
 - Single portable `KeypadTimer.exe` (~110 KB), no installer or runtime.
 
 ## License

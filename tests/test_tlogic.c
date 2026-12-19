@@ -303,9 +303,9 @@ int main(void)
     EQ(tl_accent(&t, 0), 0); EQ(tl_accent(&t, 2000), 2);     /* stopwatch is blue once past 0 */
     EQ(tl_sig_from(tl_display(&t, 83400)), 3);               /* 0:01:23, suffix from the 1 */
     /* fade curve */
-    n++; if (fabs(tl_alarm_gain(0, 30) - pow(10, -TL_FADE_DB / 20)) > 1e-9) { fails++; puts("FAIL gain0"); }
+    n++; if (fabs(tl_alarm_gain(0, 30) - TL_FADE_START) > 1e-9) { fails++; puts("FAIL gain0"); }
     n++; if (fabs(tl_alarm_gain(30, 30) - 1) > 1e-9 || fabs(tl_alarm_gain(500, 30) - 1) > 1e-9) { fails++; puts("FAIL gainmax"); }
-    n++; if (fabs(tl_alarm_gain(15, 30) - pow(10, -TL_FADE_DB / 40)) > 1e-9) { fails++; puts("FAIL gainmid"); }
+    n++; if (fabs(tl_alarm_gain(15, 30) - sqrt(TL_FADE_START)) > 1e-9) { fails++; puts("FAIL gainmid"); }
     n++; { double p = 0; int ok = 1; for (double s = 0; s <= 30; s += 0.5) { double g = tl_alarm_gain(s, 30); if (g < p) ok = 0; p = g; } if (!ok) { fails++; puts("FAIL monotonic"); } }
     n++; if (tl_alarm_gain(0, 0) != 1.0) { fails++; puts("FAIL nofade"); }
     /* sounds: click peak == alarm peak at full; quiet start; stops 2 min after ringing starts */
@@ -322,9 +322,65 @@ int main(void)
         printf("peaks: click %d, alarm@0s %d, @40s %d, @119s %d\n", pk_click, pk_a0, pk_full, pk_last);
         n++; if (abs(pk_click - pk_full) > pk_full / 50) { fails++; puts("FAIL click != alarm full"); }
         n++; if (abs(pk_full - (int)(TL_AMP * 32767)) > 400) { fails++; puts("FAIL level != 30 %"); }
-        n++; if (pk_a0 * 40 > pk_full) { fails++; puts("FAIL fade start too loud"); }
+        n++; if (pk_a0 < pk_full * 0.19 || pk_a0 > pk_full * 0.21) { fails++; puts("FAIL fade does not start at 20 %"); }
         n++; if (pk_last < pk_full * 0.98) { fails++; puts("FAIL not full before end"); }
         n++; if (nz_end) { fails++; puts("FAIL alarm did not stop at 2:00"); }
+    }
+    /* repeat mode */
+    {
+        long long dur = 300000, e;
+        tl_init(&t, 0); EQ(t.repeat, 0);
+        keys(&t, "5"); tl_startstop(&t, 1000);          /* 5 min from t = 1000 */
+        tl_repeat(&t, 1); EQ(t.repeat, 1); EQ(t.st, TL_RUN);
+        EQ(tl_tick(&t, 1000 + dur - 1), 0);
+        EQ(tl_tick(&t, 1000 + dur + 37), 2);            /* detected 37 ms late */
+        EQ(t.st, TL_RUN); EQ(t.sw, 0);
+        EQ(t.end_ms, 1000 + 2 * dur);                   /* restarted from the exact end: no delay */
+        EQ(tl_display(&t, 1000 + dur + 37), 300);
+        EQ(tl_tick(&t, 1000 + 2 * dur + 900), 2); EQ(t.end_ms, 1000 + 3 * dur);
+        EQ(tl_tick(&t, 1000 + 3 * dur + 2 * dur + 5), 2); EQ(t.end_ms, 1000 + 6 * dur);   /* slept past 2 ends */
+        /* pause / resume keeps repeat; the remembered duration is the same */
+        e = t.end_ms;
+        tl_startstop(&t, e - 100000); EQ(t.st, TL_PAUSE);
+        tl_startstop(&t, e + 50000); EQ(t.st, TL_RUN); EQ(t.end_ms, e + 150000);
+        EQ(tl_tick(&t, e + 150000), 2); EQ(t.st, TL_RUN); EQ(t.end_ms, e + 150000 + dur);
+        /* reset stops the repeat countdown and shows the duration */
+        tl_reset(&t, 0); EQ(t.st, TL_IDLE); EQ(t.disp, 300); EQ(t.repeat, 1);
+        /* stopwatch in repeat mode: no restart, no alarm */
+        tl_reset(&t, 0); EQ(t.disp, 0);
+        tl_startstop(&t, 0); EQ(t.sw, 1);
+        EQ(tl_tick(&t, 5000000), 0); EQ(t.st, TL_RUN);
+        tl_reset(&t, 0);
+        /* turning repeat off: the next end rings the normal alarm */
+        keys(&t, "5"); tl_startstop(&t, 0);
+        tl_repeat(&t, 0); EQ(t.repeat, 0);
+        EQ(tl_tick(&t, dur), 1); EQ(t.st, TL_ALARM);
+        /* turning repeat on while the alarm rings stops it (repeat has no alarm) */
+        tl_repeat(&t, 1); EQ(t.st, TL_IDLE); EQ(t.disp, 300);
+        tl_repeat(&t, 0);
+        tl_startstop(&t, 0); tl_tick(&t, dur); EQ(t.st, TL_ALARM);   /* normal alarm unchanged */
+    }
+    /* repeat sound: 2 bursts of 4 beeps in 2 s, 80 % of the alarm's full level, silent after */
+    {
+        int pk_full = 0, pk_rep = 0, bursts = 0, beeps = 0, v, nz_end = 0;
+        long long last = -TL_SR;
+        long long i;
+        for (i = 0; i < TL_SR; i++) if ((v = abs(tl_alarm_sample(40LL * TL_SR + i))) > pk_full) pk_full = v;
+        for (i = 0; i < (TL_REPEAT_SEC + 1LL) * TL_SR; i++) {
+            v = abs(tl_repeat_sample(i));
+            if (i >= TL_REPEAT_SEC * TL_SR) { nz_end |= v != 0; continue; }
+            if (v > pk_rep) pk_rep = v;
+            if (v > pk_full / 10) {          /* tone zero crossings are ignored: a gap is > 20 ms of silence */
+                if (i - last > TL_SR / 50) { beeps++; if (i % TL_SR < TL_SR / 20) bursts++; }
+                last = i;
+            }
+        }
+        printf("repeat: peak %d (alarm full %d), beeps %d, bursts %d\n", pk_rep, pk_full, beeps, bursts);
+        n++; if (pk_rep < pk_full * 0.78 || pk_rep > pk_full * 0.82) { fails++; puts("FAIL repeat level != 80 %"); }
+        n++; if (beeps != 8) { fails++; puts("FAIL repeat beep count"); }
+        n++; if (bursts != 2) { fails++; puts("FAIL repeat burst count"); }
+        n++; if (nz_end) { fails++; puts("FAIL repeat sound after 2 s"); }
+        n++; if (TL_REPEAT_SEC < 2 || TL_REPEAT_SEC > 3) { fails++; puts("FAIL repeat length"); }
     }
     printf("%d checks, %d failures\n", n, fails);
     return fails != 0;

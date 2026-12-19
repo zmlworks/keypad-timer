@@ -30,6 +30,7 @@ void tl_init(Timer *t, int remembered)
     t->entry = 0;
     t->ndig = 0;
     t->muted = 0;
+    t->repeat = 0;
 }
 
 int tl_entry_to_sec(int entry)
@@ -273,12 +274,23 @@ int tl_backspace(Timer *t, long long now)
 int tl_tick(Timer *t, long long now)
 {
     if (t->st == TL_RUN && !t->sw && now >= t->end_ms) {
+        if (t->repeat && t->remembered > 0) {   /* restart from the exact end, so no drift builds up */
+            long long dur = (long long)t->remembered * 1000;
+            t->end_ms += dur * ((now - t->end_ms) / dur + 1);
+            return 2;
+        }
         t->st = TL_ALARM;
         t->alarm_ms = now;
         t->muted = 0;
         return 1;
     }
     return 0;
+}
+
+void tl_repeat(Timer *t, int on)
+{
+    t->repeat = on;
+    if (on && t->st == TL_ALARM) tl_stop_alarm(t);   /* repeat mode has no alarm */
 }
 
 int tl_colon_on(const Timer *t, long long now)
@@ -308,7 +320,7 @@ double tl_alarm_gain(double t, double fade_sec)
 {
     if (fade_sec <= 0 || t >= fade_sec) return 1.0;
     if (t < 0) t = 0;
-    return pow(10.0, -(1.0 - t / fade_sec) * TL_FADE_DB / 20.0);
+    return pow(TL_FADE_START, 1.0 - t / fade_sec);   /* straight line in dB, TL_FADE_START .. 1 */
 }
 
 #ifndef M_PI
@@ -337,6 +349,13 @@ short tl_alarm_sample(long long n)
     double t = (double)n / TL_SR;
     if (t >= TL_RING_SEC) return 0;
     return (short)lrint(tone(n) * beeps(t) * tl_alarm_gain(t, TL_FADE_SEC) * TL_AMP * 32767);
+}
+
+short tl_repeat_sample(long long n)
+{
+    double t = (double)n / TL_SR;
+    if (t >= TL_REPEAT_SEC) return 0;
+    return (short)lrint(tone(n) * beeps(t) * TL_REPEAT_VOL * TL_AMP * 32767);
 }
 
 short tl_click_sample(long n, long len)

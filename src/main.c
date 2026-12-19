@@ -40,13 +40,15 @@ static void Layout(void)
 }
 
 /* ---------- state ---------- */
-static HWND gWnd;
+static HWND gWnd, gDlg;
+static wchar_t gName[41] = L"KEYPAD TIMER";   /* drawn title; session only */
 static Timer gT;
 static float gScale = 1, gH = H_LOG;   /* gH: current logical height */
 static int gHover = -1, gPress = -1, gTop = 0, gBlinkOn = 1, gRinging;
 static GpFontFamily *gFam;
-enum { TM_TICK = 1, TM_ALARM, TM_CLICKCLOSE };
+enum { TM_TICK = 1, TM_ALARM, TM_CLICKCLOSE, TM_REPEAT };
 
+static ARGB Orange(ARGB c);
 static long long Now(void) { return (long long)GetTickCount64(); }
 
 /* ---------- sound (synthesized, waveOut) ---------- */
@@ -56,18 +58,20 @@ static HWAVEOUT gAWo, gCWo;
 static WAVEHDR gAH[4], gCH;
 static short gABuf[4][ABUF], gCBuf[CLICK];
 static long long gASamp;
+static int gRepSnd;   /* the alarm device is playing the short repeat sound */
 static const WAVEFORMATEX gFmt = { WAVE_FORMAT_PCM, 1, TL_SR, TL_SR * 2, 2, 16, 0 };
 
 static void AlarmFill(WAVEHDR *h)
 {
     short *b = (short *)h->lpData;
     int n;
-    for (n = 0; n < ABUF; n++) b[n] = tl_alarm_sample(gASamp + n);
+    for (n = 0; n < ABUF; n++) b[n] = gRepSnd ? tl_repeat_sample(gASamp + n) : tl_alarm_sample(gASamp + n);
     gASamp += ABUF;
 }
-static void AlarmStart(void)
+static void AlarmStart(int repeat)
 {
     int i;
+    gRepSnd = repeat;
     if (waveOutOpen(&gAWo, WAVE_MAPPER, &gFmt, (DWORD_PTR)gWnd, 0, CALLBACK_WINDOW)) { gAWo = NULL; return; }
     gASamp = 0;
     for (i = 0; i < 4; i++) {
@@ -81,6 +85,7 @@ static void AlarmStop(void)
 {
     HWAVEOUT wo = gAWo;
     int i;
+    gRepSnd = 0;
     if (!wo) return;
     gAWo = NULL;   /* MM_WOM_DONE from the reset below is ignored */
     waveOutReset(wo);
@@ -258,8 +263,10 @@ static void DrawSysBtn(GpGraphics *g, int id)
     ARGB ink = ARGB(255, 255, 236, 230);
     GpPen *pen;
     GpSolidFill *b;
-    GdipCreateSolidFill(gPress == id ? ARGB(255, 110, 8, 22) : on ? ARGB(255, 90, 22, 28)
-                        : gHover == id ? ARGB(255, 226, 92, 100) : ARGB(255, 150, 14, 32), &b);
+    ARGB c = gPress == id ? ARGB(255, 110, 8, 22) : on ? ARGB(255, 90, 22, 28)
+           : gHover == id ? ARGB(255, 226, 92, 100) : ARGB(255, 150, 14, 32);
+    if (gT.repeat) c = Orange(c);
+    GdipCreateSolidFill(c, &b);
     GdipFillEllipse(g, (GpBrush *)b, r.x, r.y, r.w, r.h);
     GdipDeleteBrush((GpBrush *)b);
     GdipCreatePen1(ink, 1.7f, UnitWorld, &pen);
@@ -325,10 +332,19 @@ static void DrawKey(GpGraphics *g, int id)
     }
 }
 
-/* case: flat red with a narrow rounded edge (no lines) */
+/* repeat mode: the same colour turned to orange (red kept, green raised, blue kept) */
+static ARGB Orange(ARGB c)
+{
+    DWORD r = c >> 16 & 255, b = c & 255;
+    return (c & 0xFFFF00FF) | (r * 140 / 255 + b * 40 / 255) << 8;   /* orange: red and blue kept, green raised */
+}
+
+/* case: flat red (orange in repeat mode) with a narrow rounded edge (no lines) */
 static void DrawCase(GpGraphics *g)
 {
-    FillRim(g, (RF){ 0, 0, W_LOG, gH }, 18, ARGB(255, 190, 22, 42), ARGB(255, 110, 4, 20), 4.5f);
+    ARGB face = ARGB(255, 190, 22, 42), edge = ARGB(255, 110, 4, 20);
+    if (gT.repeat) { face = Orange(face); edge = Orange(edge); }
+    FillRim(g, (RF){ 0, 0, W_LOG, gH }, 18, face, edge, 4.5f);
 }
 
 static void DrawAll(GpGraphics *g, long long now)
@@ -338,7 +354,12 @@ static void DrawAll(GpGraphics *g, long long now)
     GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
     GdipSetTextRenderingHint(g, TextRenderingHintAntiAlias);
     DrawCase(g);
-    Text(g, L"KEYPAD TIMER", (RF){ 14, 6, 110, 20 }, 10.5f, ARGB(220, 255, 228, 222), 0);
+    {   /* title, shrunk to fit between the left edge and the pin button */
+        RF tr = { 14, 6, gBtn[B_PIN].x - 18, 20 };
+        float size = 10.5f, w = Text(g, gName, tr, size, 0, 1);
+        if (w > tr.w) size *= tr.w / w;
+        Text(g, gName, tr, size, ARGB(220, 255, 228, 222), 0);
+    }
     DrawLcd(g, now);
     for (i = 0; i < B_LCD; i++) {
         if (i >= B_PIN) DrawSysBtn(g, i);
@@ -378,7 +399,7 @@ static void Render(void)
     POINT src = { 0, 0 };
     SIZE sz = { w, h };
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    wchar_t title[64];
+    wchar_t title[80];
     if (!hb) return;
     sdc = GetDC(NULL);
     mdc = CreateCompatibleDC(sdc);
@@ -392,7 +413,7 @@ static void Render(void)
     th = (dig[0] < 0 ? 0 : dig[0]) * 10 + dig[1];
     tm = dig[2] * 10 + dig[3];
     ts = dig[4] * 10 + dig[5];
-    swprintf(title, 64, L"%d:%02d:%02d - " APPNAME, th, tm, ts);
+    swprintf(title, 80, L"%d:%02d:%02d - %ls%ls", th, tm, ts, gName, wcscmp(gName, L"KEYPAD TIMER") ? L"" : L" (キーパッドタイマー)");
     SetWindowTextW(gWnd, title);
 }
 
@@ -403,7 +424,7 @@ static void Schedule(void)
     long long d = tl_next_change_ms(&gT, now);
     KillTimer(gWnd, TM_TICK);
     if (d >= 0) SetTimer(gWnd, TM_TICK, (UINT)d + 2, NULL);
-    if (tl_ringing(&gT, now)) SetTimer(gWnd, TM_ALARM, 500, NULL);
+    if (tl_ringing(&gT, now) || gRepSnd) SetTimer(gWnd, TM_ALARM, 500, NULL);
     else KillTimer(gWnd, TM_ALARM);
 }
 static void SyncAlarm(void)
@@ -413,7 +434,8 @@ static void SyncAlarm(void)
     if (ring && !gRinging) {
         gRinging = gBlinkOn = 1;
         if (IsIconic(gWnd)) ShowWindow(gWnd, SW_SHOWNOACTIVATE);
-        AlarmStart();
+        AlarmStop();
+        AlarmStart(0);
         FlashWindowEx(&fi);
     } else if (!ring && gRinging) {
         gRinging = 0;
@@ -446,9 +468,104 @@ static void Press(int id)
     else if (id == B_BS) tl_backspace(&gT, now);
     else if (id == B_RESET) tl_reset(&gT, now);
     else if (id == B_START) tl_startstop(&gT, now);
+    if (gRepSnd && gT.st != TL_RUN) { KillTimer(gWnd, TM_REPEAT); AlarmStop(); }   /* stop / reset ends the repeat sound */
     SyncAlarm();   /* silence a stopped alarm before the click */
     Click();
 }
+/* repeat mode reached 0: play "ピピピピ" twice (2 s); the next countdown is already running */
+static void RepeatSound(void)
+{
+    KillTimer(gWnd, TM_REPEAT);
+    AlarmStop();
+    AlarmStart(1);
+    if (gAWo) SetTimer(gWnd, TM_REPEAT, TL_REPEAT_SEC * 1000 + 300, NULL);
+}
+
+/* ---------- right-click menu: change the title, repeat mode (both session only) ---------- */
+enum { M_TITLE = 1, M_REPEAT };
+#define DLG_EDIT 101
+static LRESULT CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            wchar_t b[41];
+            GetDlgItemTextW(h, DLG_EDIT, b, 41);
+            if (b[0]) wcscpy(gName, b);   /* empty: keep the current title */
+            Render();
+        }
+        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) DestroyWindow(h);
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        gDlg = NULL;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+static HWND MkCtl(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id, int u)
+{
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x * u / 96, y * u / 96, w * u / 96, h * u / 96,
+                             gDlg, (HMENU)(INT_PTR)id, NULL, NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    return c;
+}
+static void TitleDialog(void)
+{
+    static int reg;
+    RECT r, wa;
+    int u, w, h;
+    HWND e;
+    if (gDlg) { SetForegroundWindow(gDlg); return; }
+    if (!reg) {
+        WNDCLASSEXW wc = { sizeof wc };
+        wc.lpfnWndProc = DlgProc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"zmlworks.KeypadTimer.Title";
+        RegisterClassExW(&wc);
+        reg = 1;
+    }
+    u = (int)GetDpiForWindow(gWnd);
+    r = (RECT){ 0, 0, 264 * u / 96, 84 * u / 96 };
+    AdjustWindowRectExForDpi(&r, WS_CAPTION | WS_SYSMENU | WS_POPUP, FALSE, WS_EX_DLGMODALFRAME, u);
+    w = r.right - r.left; h = r.bottom - r.top;
+    GetWindowRect(gWnd, &r);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    gDlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"zmlworks.KeypadTimer.Title", L"タイトルを変更", WS_CAPTION | WS_SYSMENU | WS_POPUP,
+                           min(r.left, wa.right - w), min(r.top + 40 * u / 96, wa.bottom - h), w, h, gWnd, NULL, NULL, NULL);
+    if (!gDlg) return;
+    e = MkCtl(L"EDIT", gName, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 12, 12, 240, 23, DLG_EDIT, u);
+    SendMessageW(e, EM_SETLIMITTEXT, 40, 0);
+    MkCtl(L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 96, 48, 75, 24, IDOK, u);
+    MkCtl(L"BUTTON", L"キャンセル", WS_TABSTOP, 177, 48, 75, 24, IDCANCEL, u);
+    SendMessageW(e, EM_SETSEL, 0, -1);
+    ShowWindow(gDlg, SW_SHOW);
+    SetForegroundWindow(gDlg);
+    SetFocus(e);
+}
+static void ShowMenu(HWND h, int x, int y)
+{
+    HMENU m = CreatePopupMenu();
+    int cmd;
+    if (x == -1 && y == -1) { POINT p = { (int)(20 * gScale), (int)(20 * gScale) }; ClientToScreen(h, &p); x = p.x; y = p.y; }
+    AppendMenuW(m, MF_STRING, M_TITLE, L"タイトルを変更...");
+    AppendMenuW(m, MF_STRING | (gT.repeat ? MF_CHECKED : 0), M_REPEAT, L"リピート");
+    SetForegroundWindow(h);
+    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, h, NULL);
+    DestroyMenu(m);
+    if (cmd == M_TITLE) TitleDialog();
+    if (cmd == M_REPEAT) {
+        tl_repeat(&gT, !gT.repeat);
+        if (!gT.repeat && gRepSnd) { KillTimer(h, TM_REPEAT); AlarmStop(); }
+        SyncAlarm();
+        Render();
+    }
+}
+
 static int HitTest(int cx, int cy)
 {
     float x = cx / gScale, y = cy / gScale;
@@ -468,7 +585,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return HitTest(pt.x, pt.y) >= 0 ? HTCLIENT : HTCAPTION;
     }
     case WM_NCLBUTTONDBLCLK:
-    case WM_NCRBUTTONUP:
+        return 0;
+    case WM_NCRBUTTONDOWN: {   /* caption area (drag area): right press opens the menu (no WM_CONTEXTMENU there) */
+        ShowMenu(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));   /* screen coordinates */
+        return 0;
+    }
+    case WM_CONTEXTMENU:
+        ShowMenu(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
     case WM_LBUTTONDOWN:   /* keys act on press, window buttons on release */
         if ((gPress = HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) < 0) return 0;
@@ -497,7 +620,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_TIMER:
         if (wp == TM_TICK) {
-            tl_tick(&gT, Now());
+            if (tl_tick(&gT, Now()) == 2) RepeatSound();
+        } else if (wp == TM_REPEAT) {
+            KillTimer(h, TM_REPEAT);
+            if (gRepSnd) AlarmStop();
         } else if (wp == TM_ALARM) {
             gBlinkOn = !gBlinkOn;   /* heartbeat; DrawLcd uses tl_alarm_lit so the count shows on the lit half */
         } else {
@@ -510,6 +636,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case MM_WOM_DONE:
         if ((HWAVEOUT)wp == gAWo) {
+            if (gRepSnd && gASamp >= TL_REPEAT_SEC * TL_SR) {   /* repeat sound finished */
+                KillTimer(h, TM_REPEAT);
+                AlarmStop();
+                return 0;
+            }
             AlarmFill((WAVEHDR *)lp);
             waveOutWrite(gAWo, (WAVEHDR *)lp, sizeof(WAVEHDR));
         }
@@ -547,6 +678,8 @@ static int Shot(const wchar_t *file, const wchar_t *what)
     HBITMAP hb;
     GpBitmap *bm;
     if (!wcscmp(what, L"pinned")) gTop = 1;
+    if (!wcscmp(what, L"repeat")) { gT.repeat = 1; tl_digit(&gT, 3, 0); tl_startstop(&gT, t0); t0 += 60000; }
+    if (!wcscmp(what, L"title")) wcscpy(gName, L"お茶");
     if (!wcscmp(what, L"stopwatch")) { tl_startstop(&gT, t0); t0 += 83400; }   /* 0:01:23, blue */
     if (!wcscmp(what, L"five")) tl_digit(&gT, 5, 0);                           /* 0:05:00, red */
     if (!wcscmp(what, L"ninety")) { tl_digit(&gT, 9, 0); tl_digit(&gT, 0, 0); } /* 0:90:00 until start */
@@ -625,6 +758,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
     Render();
     ShowWindow(gWnd, show);
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (gDlg && IsDialogMessageW(gDlg, &m)) continue;   /* the title dialog takes keys and Tab / Enter / Esc */
         if (m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST && m.hwnd == gWnd) continue;  /* no keyboard */
         TranslateMessage(&m);
         DispatchMessageW(&m);

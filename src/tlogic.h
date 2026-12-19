@@ -3,7 +3,7 @@
 #define TLOGIC_H
 
 #define TL_MAX_SEC (99 * 3600 + 59 * 60 + 59) /* 99:59:59 */
-#define TL_FADE_DB 36.0 /* alarm starts this many dB below full */
+#define TL_FADE_START 0.2 /* alarm starts at 20 % of full (amplitude) */
 
 typedef enum { TL_IDLE, TL_RUN, TL_PAUSE, TL_ALARM } TLState;
 
@@ -19,6 +19,7 @@ typedef struct {
     int entry;           /* digits typed, as integer HMM (max 4 digits) */
     int ndig;            /* digits typed so far; 0 = next digit starts fresh */
     int muted;           /* ALARM: 1 if the user silenced the ring; count-up continues */
+    int repeat;          /* 1 = repeat mode (session only): no alarm, restart the same duration at 0 */
 } Timer;
 
 void tl_init(Timer *t, int remembered);
@@ -36,8 +37,10 @@ int  tl_reset(Timer *t, long long now);
 int  tl_backspace(Timer *t, long long now); /* idle: seconds first (see tl_backspace), else last H/M digit */
 int  tl_stop_alarm(Timer *t);
 int  tl_silence(Timer *t, long long now); /* stop the ring only if sounding; keep counting */
-/* Returns 1 when a running timer has just reached 0 (enters ALARM). */
+/* Returns 1 when a running timer has just reached 0 (enters ALARM), or 2 in repeat mode
+   (restarts the same duration from the moment it reached 0, no alarm). */
 int  tl_tick(Timer *t, long long now);
+void tl_repeat(Timer *t, int on); /* repeat on/off; turning it on stops a ringing alarm */
 /* RUN: 1 while the colon is lit (first half of each second); otherwise always 1.
    ALARM: lit while ringing; after the ring, blinks like a stopwatch. */
 int  tl_colon_on(const Timer *t, long long now);
@@ -58,7 +61,7 @@ int  tl_digit_nz(int sec, int i);
 int  tl_setting_red(const Timer *t, int i);
 /* Accent: 0 = all normal, 1 = setting (red digits), 2 = stopwatch / overtime (blue suffix). */
 int  tl_accent(const Timer *t, long long now);
-/* Alarm gain 0..1 at t seconds after the alarm started (fade-in). */
+/* Alarm gain 0..1 at t seconds after the alarm started (fade-in from TL_FADE_START). */
 double tl_alarm_gain(double t, double fade_sec);
 
 /* ---- generated sounds (no sound files) ---- */
@@ -71,5 +74,8 @@ double tl_alarm_gain(double t, double fade_sec);
 short tl_alarm_sample(long long n);
 /* button click sample n of a clip of len samples, same peak as the alarm at full */
 short tl_click_sample(long n, long len);
+#define TL_REPEAT_SEC 2            /* repeat: 2 bursts of 4 beeps ("ピピピピ" twice), 2 s */
+#define TL_REPEAT_VOL 0.8          /* repeat: 80 % of the alarm's full level, no fade */
+short tl_repeat_sample(long long n);
 
 #endif
